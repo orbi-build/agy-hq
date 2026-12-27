@@ -265,10 +265,12 @@ func BuildBwrapArgs(vaultDir, workDir string, networkIsolated bool, argv []strin
 	if networkIsolated {
 		args = append(args, "--unshare-net")
 	}
+	writableWorkDir := ""
 	if strings.TrimSpace(workDir) != "" {
 		if absW, err := filepath.Abs(workDir); err == nil {
 			if st, sErr := os.Stat(absW); sErr == nil && st.IsDir() {
 				args = append(args, "--bind", absW, absW)
+				writableWorkDir = absW
 			}
 		}
 	}
@@ -281,8 +283,14 @@ func BuildBwrapArgs(vaultDir, workDir string, networkIsolated bool, argv []strin
 				}
 			}
 			memoryPath := filepath.Join(absV, "memory")
-			if st, sErr := os.Stat(memoryPath); sErr == nil && st.IsDir() {
-				args = append(args, "--ro-bind", memoryPath, memoryPath)
+			if st, sErr := os.Stat(memoryPath); sErr == nil {
+				if st.IsDir() || st.Mode().IsRegular() {
+					args = append(args, "--ro-bind", memoryPath, memoryPath)
+				}
+			} else if os.IsNotExist(sErr) && writableWorkDir != "" && sandboxPathCovers(writableWorkDir, memoryPath) {
+				// Layer a read-only empty placeholder over the writable workDir bind so the
+				// sandbox cannot create vaultDir/memory (or write into it) on the host.
+				args = append(args, "--tmpfs", memoryPath, "--remount-ro", memoryPath)
 			}
 		}
 	}
@@ -326,6 +334,24 @@ func BuildSeatbeltProfile(vaultDir string, networkIsolated bool) string {
 		}
 	}
 	return sb.String()
+}
+
+func pathContains(parent, child string) bool {
+	if parent == "" || child == "" {
+		return false
+	}
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func sandboxPathCovers(parent, child string) bool {
+	if pathContains(parent, child) {
+		return true
+	}
+	return pathContains(canonicalizeSandboxPath(parent), canonicalizeSandboxPath(child))
 }
 
 func escapeSeatbeltSubpath(p string) string {
