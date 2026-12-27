@@ -320,13 +320,26 @@ func BuildSeatbeltProfile(vaultDir string, networkIsolated bool) string {
 	if networkIsolated {
 		sb.WriteString("(deny network*)\n")
 	}
-	for _, maskDir := range sensitiveMaskDirs(vaultDir) {
+	maskDirs := sensitiveMaskDirs(vaultDir)
+	for _, maskDir := range maskDirs {
 		sb.WriteString(fmt.Sprintf("(deny file-read* file-write* (subpath %q))\n", escapeSeatbeltSubpath(maskDir)))
 	}
 	if strings.TrimSpace(vaultDir) != "" {
 		if absV, err := filepath.Abs(vaultDir); err == nil {
 			seen := make(map[string]bool)
 			for _, memoryDir := range appendUniquePathWithCanonical(nil, seen, filepath.Join(absV, "memory")) {
+				// A memory dir inside a masked credential directory is already covered by
+				// the deny above; an allow here would re-expose the whole credential tree.
+				masked := false
+				for _, maskDir := range maskDirs {
+					if sandboxPathCovers(maskDir, memoryDir) {
+						masked = true
+						break
+					}
+				}
+				if masked {
+					continue
+				}
 				escaped := escapeSeatbeltSubpath(memoryDir)
 				sb.WriteString(fmt.Sprintf("(allow file-read* (subpath %q))\n", escaped))
 				sb.WriteString(fmt.Sprintf("(deny file-write* (subpath %q))\n", escaped))
