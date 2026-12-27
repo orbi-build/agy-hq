@@ -140,6 +140,28 @@ func TestBuildSeatbeltProfileMasksCredentialsAndReadOnlyMemory(t *testing.T) {
 	}
 }
 
+func TestBuildSeatbeltProfileSkipsMemoryAllowInsideMaskedCredentialDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	vaultDir := filepath.Join(home, ".ssh", "vault")
+	makeSandboxTestDir(t, vaultDir, "private", "memory")
+
+	profile := BuildSeatbeltProfile(vaultDir, false)
+
+	sshDir := filepath.Join(home, ".ssh")
+	wantDeny := "(deny file-read* file-write* (subpath " + strconvQuote(sshDir) + "))"
+	if !strings.Contains(profile, wantDeny) {
+		t.Fatalf("expected Seatbelt deny rule %q for masked credential dir, got profile:\n%s", wantDeny, profile)
+	}
+
+	memoryDir := filepath.Join(vaultDir, "memory")
+	for _, line := range strings.Split(profile, "\n") {
+		if strings.Contains(line, "(allow file-read*") && strings.Contains(line, strconvQuote(memoryDir)) {
+			t.Fatalf("memory %s lies inside masked credential dir %s and must not get an allow file-read* rule, got line %q in profile:\n%s", memoryDir, sshDir, line, profile)
+		}
+	}
+}
+
 func strconvQuote(s string) string {
 	escaped := strings.ReplaceAll(s, `\`, `\\`)
 	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
