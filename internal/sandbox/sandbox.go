@@ -242,8 +242,10 @@ func sensitiveMaskDirs(vaultDir string) []string {
 			".ssh",
 			".gnupg",
 			".aws",
+			".xurl",
 			filepath.Join(".config", "gcloud"),
 			filepath.Join(".config", "gh"),
+			filepath.Join(".gemini", "config", "plugins"),
 		} {
 			dirs = appendUniquePathWithCanonical(dirs, seen, filepath.Join(home, rel))
 		}
@@ -272,11 +274,15 @@ func BuildBwrapArgs(vaultDir, workDir string, networkIsolated bool, argv []strin
 	}
 	if strings.TrimSpace(vaultDir) != "" {
 		if absV, err := filepath.Abs(vaultDir); err == nil {
-			for _, writableSub := range []string{"notes", "memory", "inbox"} {
+			for _, writableSub := range []string{"notes", "inbox"} {
 				p := filepath.Join(absV, writableSub)
 				if st, sErr := os.Stat(p); sErr == nil && st.IsDir() {
 					args = append(args, "--bind", p, p)
 				}
+			}
+			memoryPath := filepath.Join(absV, "memory")
+			if st, sErr := os.Stat(memoryPath); sErr == nil && st.IsDir() {
+				args = append(args, "--ro-bind", memoryPath, memoryPath)
 			}
 		}
 	}
@@ -307,11 +313,24 @@ func BuildSeatbeltProfile(vaultDir string, networkIsolated bool) string {
 		sb.WriteString("(deny network*)\n")
 	}
 	for _, maskDir := range sensitiveMaskDirs(vaultDir) {
-		escaped := strings.ReplaceAll(maskDir, `\`, `\\`)
-		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-		sb.WriteString(fmt.Sprintf("(deny file-read* file-write* (subpath %q))\n", escaped))
+		sb.WriteString(fmt.Sprintf("(deny file-read* file-write* (subpath %q))\n", escapeSeatbeltSubpath(maskDir)))
+	}
+	if strings.TrimSpace(vaultDir) != "" {
+		if absV, err := filepath.Abs(vaultDir); err == nil {
+			seen := make(map[string]bool)
+			for _, memoryDir := range appendUniquePathWithCanonical(nil, seen, filepath.Join(absV, "memory")) {
+				escaped := escapeSeatbeltSubpath(memoryDir)
+				sb.WriteString(fmt.Sprintf("(allow file-read* (subpath %q))\n", escaped))
+				sb.WriteString(fmt.Sprintf("(deny file-write* (subpath %q))\n", escaped))
+			}
+		}
 	}
 	return sb.String()
+}
+
+func escapeSeatbeltSubpath(p string) string {
+	escaped := strings.ReplaceAll(p, `\`, `\\`)
+	return strings.ReplaceAll(escaped, `"`, `\"`)
 }
 
 // BuildCommand wraps argv in the host's OS credential sandbox (when available and enabled) and applies SanitizedEnv.
