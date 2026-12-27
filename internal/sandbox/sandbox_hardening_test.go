@@ -145,3 +145,104 @@ func strconvQuote(s string) string {
 	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
 	return `"` + escaped + `"`
 }
+
+func argPairIndex(args []string, a, b string) int {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == a && args[i+1] == b {
+			return i
+		}
+	}
+	return -1
+}
+
+func argTripleIndex(args []string, a, b, c string) int {
+	for i := 0; i+2 < len(args); i++ {
+		if args[i] == a && args[i+1] == b && args[i+2] == c {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestBuildBwrapArgsProtectsMissingVaultMemory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	vaultDir := filepath.Join(root, "vault")
+	makeSandboxTestDir(t, vaultDir, "notes", "inbox")
+	memoryPath := filepath.Join(vaultDir, "memory")
+
+	cases := []struct {
+		name    string
+		workDir string
+	}{
+		{name: "workDirIsVault", workDir: vaultDir},
+		{name: "workDirIsWritableParent", workDir: root},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := BuildBwrapArgs(vaultDir, tc.workDir, false, []string{"sh", "-c", "true"})
+			bindIdx := argTripleIndex(args, "--bind", tc.workDir, tc.workDir)
+			if bindIdx < 0 {
+				t.Fatalf("expected writable bind of workDir %s in bwrap args:\n%v", tc.workDir, args)
+			}
+			tmpfsIdx := argPairIndex(args, "--tmpfs", memoryPath)
+			remountIdx := argPairIndex(args, "--remount-ro", memoryPath)
+			if tmpfsIdx < 0 || remountIdx < 0 || remountIdx < tmpfsIdx {
+				t.Fatalf("expected read-only placeholder (--tmpfs then --remount-ro) for missing memory %s in bwrap args:\n%v", memoryPath, args)
+			}
+			if tmpfsIdx < bindIdx {
+				t.Fatalf("memory read-only placeholder must be layered after writable workDir bind %s:\n%v", tc.workDir, args)
+			}
+			if argTripleIndex(args, "--bind", memoryPath, memoryPath) >= 0 {
+				t.Fatalf("missing memory %s must not be mounted read-write:\n%v", memoryPath, args)
+			}
+			if _, err := os.Stat(memoryPath); !os.IsNotExist(err) {
+				t.Fatalf("expected missing memory %s to stay absent on host (stat err=%v)", memoryPath, err)
+			}
+		})
+	}
+}
+
+func TestBuildBwrapArgsProtectsRegularFileVaultMemory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	vaultDir := filepath.Join(root, "vault")
+	makeSandboxTestDir(t, vaultDir, "notes", "inbox")
+	memoryPath := filepath.Join(vaultDir, "memory")
+	if err := os.WriteFile(memoryPath, []byte("existing-memory\n"), 0o600); err != nil {
+		t.Fatalf("write memory file: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		workDir string
+	}{
+		{name: "workDirIsVault", workDir: vaultDir},
+		{name: "workDirIsWritableParent", workDir: root},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := BuildBwrapArgs(vaultDir, tc.workDir, false, []string{"sh", "-c", "true"})
+			bindIdx := argTripleIndex(args, "--bind", tc.workDir, tc.workDir)
+			if bindIdx < 0 {
+				t.Fatalf("expected writable bind of workDir %s in bwrap args:\n%v", tc.workDir, args)
+			}
+			roBindIdx := argTripleIndex(args, "--ro-bind", memoryPath, memoryPath)
+			if roBindIdx < 0 {
+				t.Fatalf("expected read-only bind of regular-file memory %s in bwrap args:\n%v", memoryPath, args)
+			}
+			if roBindIdx < bindIdx {
+				t.Fatalf("memory read-only bind must be layered after writable workDir bind %s:\n%v", tc.workDir, args)
+			}
+			if argTripleIndex(args, "--bind", memoryPath, memoryPath) >= 0 {
+				t.Fatalf("regular-file memory %s must not be mounted read-write:\n%v", memoryPath, args)
+			}
+			data, err := os.ReadFile(memoryPath)
+			if err != nil || string(data) != "existing-memory\n" {
+				t.Fatalf("expected regular-file memory %s to stay untouched, got %q (err=%v)", memoryPath, string(data), err)
+			}
+		})
+	}
+}
